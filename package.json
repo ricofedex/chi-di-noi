@@ -1,0 +1,9 @@
+{
+  "name": "chi-di-noi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gioco di gruppo: ognuno scrive una domanda, tutti votano un nome.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
