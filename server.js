@@ -15,6 +15,7 @@ const VOTO_A_SE_STESSI = false; // true = ci si può votare da soli
 
 const PORT = process.env.PORT || 3000;
 const MAX_STANZE = 500;
+const MAX_STORICO = 50;                   // turni tenuti nello storico
 const SCADENZA = 3 * 60 * 60 * 1000;      // stanza vuota da 3 ore: si cancella
 const ATTESA = 25 * 1000;                 // durata massima di una richiesta in attesa
 const ASSENTE_DOPO = 10 * 1000;           // telefono che non si fa sentire: assente
@@ -59,7 +60,7 @@ function creaStanza(nome) {
   const g = nuovoGiocatore(nome);
   const st = {
     codice, v: 1, fase: 'attesa', turno: 0, host: g.id, giocatori: [g],
-    scritte: new Map(), domande: [], nomi: [], voti: new Map(), consegnate: new Set(), risultati: null,
+    scritte: new Map(), domande: [], nomi: [], voti: new Map(), consegnate: new Set(), risultati: [], mostrata: 0, storico: [],
     attese: new Set(), usata: Date.now(),
   };
   stanze.set(codice, st);
@@ -98,7 +99,9 @@ function vista(st, g) {
       o.consegnato = st.consegnate.has(g.id);
     }
   }
-  if (st.fase === 'risultati') o.risultati = st.risultati;
+  // Esce solo la domanda che l'admin sta mostrando: le prossime restano sul server.
+  if (st.fase === 'risultati') { o.risultato = st.risultati[st.mostrata]; o.mostrata = st.mostrata; o.totale = st.risultati.length; }
+  o.storico = st.storico.length > 0;
   return o;
 }
 
@@ -111,7 +114,7 @@ function aggiorna(st) {
 
 function apriScrittura(st) {
   st.fase = 'scrivi'; st.turno++;
-  st.scritte.clear(); st.domande = []; st.nomi = []; st.voti.clear(); st.consegnate.clear(); st.risultati = null;
+  st.scritte.clear(); st.domande = []; st.nomi = []; st.voti.clear(); st.consegnate.clear(); st.risultati = []; st.mostrata = 0;
 }
 
 function apriVoto(st) {
@@ -132,6 +135,9 @@ function chiudiVoto(st) {
   });
   st.fase = 'risultati';
   st.voti.clear(); st.scritte.clear(); // da qui in poi restano solo i totali
+  st.mostrata = 0;
+  st.storico.unshift({ turno: st.turno, domande: [st.risultati[0]] });
+  st.storico.length = Math.min(st.storico.length, MAX_STORICO);
 }
 
 // Fa avanzare il turno quando tutti hanno finito.
@@ -164,13 +170,14 @@ function registraVoto(st, g, domanda, nome) {
 }
 
 function azione(st, g, b) {
-  const soloHost = () => { if (st.host !== g.id) throw new Errore(403, 'Può farlo solo chi guida la partita.'); };
+  const soloHost = () => { if (st.host !== g.id) throw new Errore(403, 'Può farlo solo l\'admin.'); };
   // Un tocco arrivato in ritardo, a turno già cambiato, non deve fare nulla.
   const fuoriTempo = b.turno !== undefined && b.turno !== st.turno;
   switch (b.tipo) {
     case 'inizia':
       soloHost();
       if (fuoriTempo || (st.fase !== 'attesa' && st.fase !== 'risultati')) return;
+      if (st.fase === 'risultati' && st.mostrata < st.risultati.length - 1) throw new Errore(409, 'Ci sono ancora risultati da mostrare.');
       if (st.giocatori.length < MIN_GIOCATORI) throw new Errore(409, `Servono almeno ${MIN_GIOCATORI} giocatori.`);
       apriScrittura(st); aggiorna(st); return;
     case 'domanda': {
@@ -198,6 +205,12 @@ function azione(st, g, b) {
         if (!st.scritte.size) throw new Errore(409, 'Serve almeno una domanda.');
         apriVoto(st);
       } else if (st.fase === 'vota') chiudiVoto(st);
+      aggiorna(st); return;
+    case 'prossima': // l'admin mostra il risultato successivo
+      soloHost();
+      if (fuoriTempo || st.fase !== 'risultati' || b.da !== st.mostrata || st.mostrata >= st.risultati.length - 1) return;
+      st.mostrata++;
+      st.storico[0].domande.push(st.risultati[st.mostrata]);
       aggiorna(st); return;
     case 'togli':
       soloHost();
@@ -269,6 +282,10 @@ const server = http.createServer(async (req, res) => {
       const b = await leggi(req);
       if (url.pathname === '/api/crea') return manda(res, 200, creaStanza(nomeValido(b.nome)));
       if (url.pathname === '/api/entra') { const n = nomeValido(b.nome); return manda(res, 200, entra(trovaStanza(b.codice), n)); }
+      if (url.pathname === '/api/storico') {
+        const st = trovaStanza(b.codice); chi(st, req);
+        return manda(res, 200, { turni: st.storico });
+      }
       if (url.pathname === '/api/azione') {
         const st = trovaStanza(b.codice), g = chi(st, req);
         azione(st, g, b);
